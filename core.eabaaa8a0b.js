@@ -747,7 +747,7 @@
     const rs = (t, extra) => Object.assign({ font: t.font, size: hp(t.size), bold: !!t.b, italics: !!t.i, color: '000000' }, extra || {});
     const B = T.body;
     const doc = new D.Document({
-      creator: 'Scrittoio', title: stripMk(paper.title) || 'Paper',
+      creator: (opt.author || '').trim() || 'Scrittoio', lastModifiedBy: (opt.author || '').trim() || 'Scrittoio', title: stripMk(paper.title) || 'Paper',
       styles: {
         default: {
           document: { run: Object.assign({ font: B.font, size: sz }, lang ? { language: lang } : {}), paragraph: { spacing: { line, after: 120 } } },

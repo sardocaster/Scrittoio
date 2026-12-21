@@ -1168,7 +1168,7 @@ const FONTS = {
 const TYPE_ROWS = [['title', 'Title'], ['h1', 'Heading 1'], ['h2', 'Heading 2'], ['h3', 'Heading 3'], ['body', 'Main text']];
 function defaultPrefs(font, size) {
   const t = PE.defaultType(font || 'Times New Roman', size || 12); delete t.h4;
-  return { lang: 'en-AU', type: t, spacing: 1.5, zoom: 1, pageNumbers: true, defStyle: 'chicago', side: true, nav: true };
+  return { lang: 'en-AU', type: t, spacing: 1.5, zoom: 1, pageNumbers: true, defStyle: 'chicago', side: true, nav: true, author: 'Giorgio Marfella' };
 }
 function normPrefs(x) {
   const d = defaultPrefs();
@@ -1177,6 +1177,7 @@ function normPrefs(x) {
   TYPE_ROWS.forEach(([k]) => { const v = Object.assign({}, d.type[k], p.type[k] || {}); if (!FONTS[v.font]) v.font = d.type[k].font; v.size = Math.min(40, Math.max(8, +v.size || d.type[k].size)); v.b = !!v.b; v.i = !!v.i; p.type[k] = v; });
   if (!LANGS.some(l => l[0] === p.lang)) p.lang = 'en-AU';
   if (!PE.STYLES[p.defStyle]) p.defStyle = 'chicago';
+  p.author = typeof p.author === 'string' ? p.author.slice(0, 120) : d.author;
   return p;
 }
 const fontCss = (f) => (FONTS[f] || FONTS['Times New Roman']).css;
@@ -1245,6 +1246,8 @@ function openSettings() {
     '<div class="row"><div><label for="stSp">Line spacing</label><select id="stSp">' + [[1, 'Single'], [1.15, '1.15'], [1.5, '1.5'], [2, 'Double']].map(([v, n]) => '<option value="' + v + '"' + (+P.spacing === v ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></div>' +
     '<div><label for="stZm">Size on screen</label><select id="stZm">' + [[0.9, '90%'], [1, '100%'], [1.1, '110%'], [1.25, '125%'], [1.5, '150%']].map(([v, n]) => '<option value="' + v + '"' + (+P.zoom === v ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></div></div>' +
     '<label class="chkl"><input type="checkbox" id="stPN"' + (P.pageNumbers ? ' checked' : '') + '> Page numbers in the Word file’s footer</label>' +
+    '<h3>Word file</h3><label for="stAu">Author and Last saved by</label><input id="stAu" style="width:100%" value="' + esc(P.author || '') + '" placeholder="Your name">' +
+    '<p class="small muted">Shown in the Word file’s properties (File, Info). Word replaces Last saved by with its own user name when you save the file again in Word.</p>' +
     '<h3>Referencing</h3>' +
     (p ? '<label for="stSt">Style for this paper</label><select id="stSt">' + styleOpts(style) + '</select>' +
       '<div class="row"><div><label for="stNt">Notes print as</label><select id="stNt"><option value="foot"' + (notes === 'foot' ? ' selected' : '') + '>Footnotes</option><option value="end"' + (notes === 'end' ? ' selected' : '') + '>Endnotes</option></select></div>' +
@@ -1264,6 +1267,7 @@ function openSettings() {
     else if (t.id === 'stSp') P.spacing = +t.value;
     else if (t.id === 'stZm') P.zoom = +t.value;
     else if (t.id === 'stPN') P.pageNumbers = t.checked;
+    else if (t.id === 'stAu') P.author = t.value.trim();
     else if (t.id === 'stDef') P.defStyle = t.value;
     else if (t.id === 'stSt') { const was = style; style = t.value; const rh = $('stRH'); if (rh && PE.isNB(style) !== PE.isNB(was)) { if (PE.isNB(style) && rh.value === 'References') rh.value = 'Bibliography'; else if (!PE.isNB(style) && rh.value === 'Bibliography') rh.value = 'References'; } }
     else if (t.id === 'stNt') notes = t.value;
@@ -1272,9 +1276,10 @@ function openSettings() {
   m.onclick = (e) => {
     const t = e.target;
     if (t.closest('#stSame')) { TYPE_ROWS.forEach(([k]) => { if (k !== 'body') P.type[k].font = P.type.body.font; }); m.querySelectorAll('[data-tf="font"]').forEach(s => { s.value = P.type.body.font; }); draw(); }
-    else if (t.closest('#stReset')) { const keep = P.defStyle; const d = defaultPrefs(); Object.keys(P).forEach(k => delete P[k]); Object.assign(P, d, { defStyle: keep, side: S.prefs.side }); closeModal(); S.prefsDraft = P; openSettingsFrom(P); }
+    else if (t.closest('#stReset')) { const keep = P.defStyle; const d = defaultPrefs(); Object.keys(P).forEach(k => delete P[k]); Object.assign(P, d, { defStyle: keep, side: S.prefs.side, author: P.author }); closeModal(); S.prefsDraft = P; openSettingsFrom(P); }
     else if (t.closest('#stCancel')) closeModal();
     else if (t.closest('#stSave')) {
+      if ($('stAu')) P.author = $('stAu').value.trim();
       const langChanged = P.lang !== S.prefs.lang;
       S.prefs = normPrefs(P); savePrefs(); applyPrefs();
       if (p) {
@@ -1492,7 +1497,7 @@ async function doExport() {
     flushSave();
     const D = await loadLib('docx');
     const p = S.paper; const byKey = refsByKey(); const pr = PE.paperRefs(p, S.blocks, byKey, refsById());
-    const { doc } = PE.buildDocx(D, p, S.blocks, pr.list, byKey, { type: S.prefs.type, spacing: +S.prefs.spacing, pageNumbers: S.prefs.pageNumbers, refHeading: p.refHeading, notes: p.notes === 'end' ? 'end' : 'foot', lang: S.prefs.lang });
+    const { doc } = PE.buildDocx(D, p, S.blocks, pr.list, byKey, { type: S.prefs.type, spacing: +S.prefs.spacing, pageNumbers: S.prefs.pageNumbers, refHeading: p.refHeading, notes: p.notes === 'end' ? 'end' : 'foot', lang: S.prefs.lang, author: S.prefs.author });
     const blob = await D.Packer.toBlob(doc);
     await saveFile(fileName(), blob, msg);
   } catch (e) {
