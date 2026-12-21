@@ -4,10 +4,11 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const LIBS = {
   mammoth: 'https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js',
-  docx: 'https://cdn.jsdelivr.net/npm/docx@9.16.1/dist/index.iife.js'
+  docx: 'https://cdn.jsdelivr.net/npm/docx@9.16.1/dist/index.iife.js',
+  pdfMake: 'https://cdn.jsdelivr.net/npm/pdfmake@0.2.23/build/pdfmake.min.js'
 };
 const LOCAL = !!window.SCRITTOIO_LOCAL;
-if (LOCAL) { LIBS.mammoth = 'lib/mammoth.browser.min.js'; LIBS.docx = 'lib/docx.iife.js'; }
+if (LOCAL) { LIBS.mammoth = 'lib/mammoth.browser.min.js'; LIBS.docx = 'lib/docx.iife.js'; LIBS.pdfMake = 'lib/pdfmake.min.js'; }
 const libP = {};
 function loadLib(name) {
   if (window[name]) return Promise.resolve(window[name]);
@@ -328,22 +329,30 @@ function importReportHTML(n) {
 let outlineT = null;
 function updateOutlineSoon() { clearTimeout(outlineT); outlineT = setTimeout(renderOutline, 400); }
 function renderOutline() {
-  const bl = S.blocks; const items = [];
-  let cur = { name: 'Opening', lvl: 1, id: bl[0] && bl[0].id, words: 0, n: 0, ok: 0, start: true };
+  const bl = S.blocks;
+  let cur = { name: 'Opening', lvl: 1, id: bl[0] && bl[0].id, words: 0, n: 0, ok: 0, start: true, qs: [] };
   const secs = [cur];
+  let intro = null;
   for (const b of bl) {
-    if (b.t === 'h') { cur = { name: PE.plain(b.text) || 'Untitled heading', lvl: b.lvl || 1, id: b.id, words: 0, n: 0, ok: 0 }; secs.push(cur); continue; }
+    if (b.t === 'h') { cur = { name: PE.plain(b.text) || 'Untitled heading', lvl: b.lvl || 1, id: b.id, words: 0, n: 0, ok: 0, qs: [] }; secs.push(cur); intro = null; continue; }
     if (b.t === 'tbl') continue;
-    // attribute to every open ancestor via levels below
     cur.words += blockWords(b); cur.n++; if (b.ok) cur.ok++;
+    // a block quotation sits under the paragraph that introduces it
+    if (b.t === 'q') {
+      const g = cur.qs[cur.qs.length - 1];
+      if (g && g.intro === (intro && intro.id)) g.quotes.push(b); else cur.qs.push({ intro: intro && intro.id, introB: intro, quotes: [b] });
+    } else intro = b;
   }
   if (!secs[0].n) secs.shift();
-  // roll up counts to parents
   for (let i = secs.length - 1; i >= 0; i--) { secs[i].tw = secs[i].words; secs[i].tn = secs[i].n; secs[i].tok = secs[i].ok; }
   for (let i = 0; i < secs.length; i++) for (let j = i + 1; j < secs.length && secs[j].lvl > secs[i].lvl && !secs[i].start; j++) { secs[i].tw += secs[j].words; secs[i].tn += secs[j].n; secs[i].tok += secs[j].ok; }
   const tw = bl.reduce((a, b) => a + blockWords(b), 0), tn = bl.filter(b => b.t !== 'h' && b.t !== 'tbl').length, tok = bl.filter(b => b.t !== 'h' && b.t !== 'tbl' && b.ok).length;
-  $('outline').innerHTML = '<h3>Outline</h3>' + secs.map(s => '<button class="oi l' + Math.min(4, s.lvl) + '" data-go="' + esc(s.id) + '"><span class="n">' + esc(s.name) + '</span><span class="c' + (s.tn && s.tok === s.tn ? ' done' : '') + '">' + s.tw + 'w · ' + s.tok + '/' + s.tn + '</span></button>').join('') +
-    '<div class="ototal">' + tw.toLocaleString() + ' words in total, ' + tok + ' of ' + tn + ' paragraphs marked as edited.<br>Each line shows the words, and the paragraphs marked as edited, in that section.</div>';
+  const words = (b, n) => { const w = PE.plain(b.text).trim().split(/\s+/).filter(Boolean); return w.slice(0, n).join(' ') + (w.length > n ? '…' : ''); };
+  const pad = (lvl) => ' style="padding-left:' + (8 + 12 * Math.min(5, lvl)) + 'px"';
+  $('outline').innerHTML = '<h3>Outline</h3>' + secs.map(s => '<button class="oi l' + Math.min(4, s.lvl) + '" data-go="' + esc(s.id) + '"><span class="n">' + esc(s.name) + '</span><span class="c' + (s.tn && s.tok === s.tn ? ' done' : '') + '">' + s.tw + 'w · ' + s.tok + '/' + s.tn + '</span></button>' +
+    s.qs.map(g => (g.introB ? '<button class="oi op" data-go="' + esc(g.introB.id) + '"' + pad(s.lvl) + '><span class="n">' + esc(words(g.introB, 7) || 'Paragraph') + '</span></button>' : '') +
+      g.quotes.map(q => '<button class="oi oq" data-go="' + esc(q.id) + '"' + pad(s.lvl + (g.introB ? 1 : 0)) + '><span class="n">“' + esc(words(q, 6)) + '”</span><span class="c">quote</span></button>').join('')).join('')).join('') +
+    '<div class="ototal">' + tw.toLocaleString() + ' words in total, ' + tok + ' of ' + tn + ' paragraphs marked as edited.<br>Each line shows the words, and the paragraphs marked as edited, in that section. Block quotations are listed under the paragraph that introduces them.</div>';
 }
 function goTo(id) {
   const el = $('b-' + id); if (!el) return;
@@ -1165,10 +1174,10 @@ const FONTS = {
   'Arial': { css: 'Arial, Arimo, "Helvetica Neue", Helvetica, sans-serif', gf: 'Arimo' },
   'Helvetica': { css: 'Helvetica, "Helvetica Neue", Arimo, Arial, sans-serif', gf: 'Arimo' }
 };
-const TYPE_ROWS = [['title', 'Title'], ['h1', 'Heading 1'], ['h2', 'Heading 2'], ['h3', 'Heading 3'], ['body', 'Main text']];
+const TYPE_ROWS = [['title', 'Title'], ['h1', 'Heading 1'], ['h2', 'Heading 2'], ['h3', 'Heading 3'], ['body', 'Main text'], ['q', 'Block quote']];
 function defaultPrefs(font, size) {
   const t = PE.defaultType(font || 'Times New Roman', size || 12); delete t.h4;
-  return { lang: 'en-AU', type: t, spacing: 1.5, zoom: 1, pageNumbers: true, defStyle: 'chicago', side: true, nav: true, author: 'Giorgio Marfella' };
+  return { lang: 'en-AU', type: t, spacing: 1.5, zoom: 1, pageNumbers: true, defStyle: 'chicago', side: true, nav: true, author: 'Giorgio Marfella', exportFmt: 'docx' };
 }
 function normPrefs(x) {
   const d = defaultPrefs();
@@ -1178,6 +1187,7 @@ function normPrefs(x) {
   if (!LANGS.some(l => l[0] === p.lang)) p.lang = 'en-AU';
   if (!PE.STYLES[p.defStyle]) p.defStyle = 'chicago';
   p.author = typeof p.author === 'string' ? p.author.slice(0, 120) : d.author;
+  if (!['docx', 'pdf', 'md', 'txt'].includes(p.exportFmt)) p.exportFmt = 'docx';
   return p;
 }
 const fontCss = (f) => (FONTS[f] || FONTS['Times New Roman']).css;
@@ -1201,6 +1211,7 @@ function applyPrefs(target, P) {
   st.setProperty('--f-h4', fontCss(P.type.h3.font)); st.setProperty('--s-h4', px(P.type.body.size));
   st.setProperty('--lh', String(Math.max(1.3, 1.25 * (+P.spacing || 1.5))));
   loadWebFonts(P.type);
+  if (!target) syncExportLabel();
 }
 function savePrefs() { put('prefs', Object.assign({ kind: 'prefs', id: 'prefs' }, S.prefs)); }
 const langName = (l) => (LANGS.find(x => x[0] === l) || [l, l])[1];
@@ -1224,19 +1235,20 @@ function typeRowHTML(k, label, v) {
 }
 function settingsPreview(P, style, notes) {
   const nb = PE.isNB(style);
-  // Sample text written for Scrittoio (not quoted from either book); the two works cited are real.
+  // Sample text written for Scrittoio; only the block quotation is quoted, from Ruskin (1849, p. 7), which is out of copyright.
   const sum = { key: 'summerson1980', type: 'book', authors: [{ family: 'Summerson', given: 'John' }], editors: [], year: '1980', title: 'The Classical Language of Architecture', edition: 'Rev. and enl.', publisher: 'Thames and Hudson', place: 'London' };
   const wit = { key: 'wittkower1949', type: 'book', authors: [{ family: 'Wittkower', given: 'Rudolf' }], editors: [], year: '1949', title: 'Architectural Principles in the Age of Humanism', edition: '', publisher: 'Warburg Institute', place: 'London' };
-  const refs = { summerson1980: sum, wittkower1949: wit };
+  const rus = { key: 'ruskin1849', type: 'book', authors: [{ family: 'Ruskin', given: 'John' }], editors: [], year: '1849', title: 'The Seven Lamps of Architecture', edition: '', publisher: 'John Wiley', place: 'New York' };
+  const refs = { summerson1980: sum, wittkower1949: wit, ruskin1849: rus };
   const seen = new Set();
-  const c1 = nb ? '<sup>1</sup>' : ' ' + esc(PE.formatCite([{ key: 'summerson1980' }], refs, style));
-  const c2 = nb ? '<sup>2</sup>' : ' ' + esc(PE.formatCite([{ key: 'wittkower1949' }], refs, style));
-  const n1 = nb ? PE.plain(PE.formatNoteCite([{ key: 'summerson1980' }], refs, seen) + '.') : 'The orders are treated here as conventions of use rather than as fixed rules of proportion.';
-  const n2 = nb ? PE.plain(PE.formatNoteCite([{ key: 'wittkower1949' }], refs, seen) + '.') : '';
-  const list = [sum, wit].sort((a, b) => a.authors[0].family.localeCompare(b.authors[0].family));
+  const cite = (k, loc, n) => nb ? '<sup>' + n + '</sup>' : ' ' + esc(PE.formatCite([{ key: k, loc }], refs, style));
+  const note = (k, loc) => PE.plain(PE.formatNoteCite([{ key: k, loc }], refs, seen) + '.');
+  const notesList = nb ? [note('summerson1980'), note('wittkower1949'), note('ruskin1849', '7')] : ['The orders are treated here as conventions of use rather than as fixed rules of proportion.'];
+  const list = [sum, wit, rus].sort((a, b) => a.authors[0].family.localeCompare(b.authors[0].family));
   return '<div class="pv" id="setPv" lang="' + esc(P.lang) + '"><div class="pv-t">The grammar of the orders</div><div class="pv-h1">1. Introduction</div><div class="pv-h2">A classical vocabulary</div><div class="pv-h3">Column, entablature and pediment</div>' +
-    '<p class="pv-b">Read as a <i>language</i>, the classical tradition offers architects a shared vocabulary of columns, entablatures and pediments, and a <b>grammar</b> for combining them' + c1 + '.' + (nb ? '' : '<sup>1</sup>') + ' Renaissance architects grounded the same vocabulary in harmonic proportion, so that the height of a column and the plan of a room could share one system of ratios' + c2 + '.</p>' +
-    '<div class="pv-n">1. ' + esc(n1) + (n2 ? '<br>2. ' + esc(n2) : '') + '</div>' +
+    '<p class="pv-b">Read as a <i>language</i>, the classical tradition offers architects a shared vocabulary of columns, entablatures and pediments, and a <b>grammar</b> for combining them' + cite('summerson1980', '', 1) + '.' + (nb ? '' : '<sup>1</sup>') + ' Renaissance architects grounded the same vocabulary in harmonic proportion' + cite('wittkower1949', '', 2) + '. Victorian critics drew the line between architecture and mere construction more sharply:</p>' +
+    '<p class="pv-q">Architecture is the art which so disposes and adorns the edifices raised by man for whatsoever uses, that the sight of them contribute to his mental health, power and pleasure. It is very necessary, in the outset of all inquiry, to distinguish carefully between Architecture and Building.' + (nb ? '<sup>3</sup>' : cite('ruskin1849', '7')) + '</p>' +
+    '<div class="pv-n">' + notesList.map((n, i) => (i + 1) + '. ' + esc(n)).join('<br>') + '</div>' +
     list.map(r => '<div class="pv-r">' + inlineHTML(PE.formatRef(r, style), { refs: {}, style: 'chicago' }) + '</div>').join('') +
     '<div class="small muted">' + (notes === 'end' ? 'Notes print as endnotes.' : 'Notes print as footnotes.') + '</div></div>';
 }
@@ -1253,8 +1265,9 @@ function openSettings() {
     '<div class="row"><div><label for="stSp">Line spacing</label><select id="stSp">' + [[1, 'Single'], [1.15, '1.15'], [1.5, '1.5'], [2, 'Double']].map(([v, n]) => '<option value="' + v + '"' + (+P.spacing === v ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></div>' +
     '<div><label for="stZm">Size on screen</label><select id="stZm">' + [[0.9, '90%'], [1, '100%'], [1.1, '110%'], [1.25, '125%'], [1.5, '150%']].map(([v, n]) => '<option value="' + v + '"' + (+P.zoom === v ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></div></div>' +
     '<label class="chkl"><input type="checkbox" id="stPN"' + (P.pageNumbers ? ' checked' : '') + '> Page numbers in the Word file’s footer</label>' +
-    '<h3>Word file</h3><label for="stAu">Author and Last saved by</label><input id="stAu" style="width:100%" value="' + esc(P.author || '') + '" placeholder="Your name">' +
-    '<p class="small muted">Shown in the Word file’s properties (File, Info). Word replaces Last saved by with its own user name when you save the file again in Word.</p>' +
+    '<h3>Export</h3><label for="stFmt">Export format</label><select id="stFmt">' + [['docx', 'Word (.docx)'], ['pdf', 'PDF (.pdf)'], ['md', 'Markdown (.md)'], ['txt', 'Plain text (.txt)']].map(([v, n]) => '<option value="' + v + '"' + (P.exportFmt === v ? ' selected' : '') + '>' + n + '</option>').join('') + '</select>' +
+    '<label for="stAu">Author and Last saved by</label><input id="stAu" style="width:100%" value="' + esc(P.author || '') + '" placeholder="Your name">' +
+    '<p class="small muted">Shown in the file’s properties (in Word under File, Info; in PDF readers under Document Properties). Word replaces Last saved by with its own user name when you save the file again in Word.</p>' +
     '<h3>Referencing</h3>' +
     (p ? '<label for="stSt">Style for this paper</label><select id="stSt">' + styleOpts(style) + '</select>' +
       '<div class="row"><div><label for="stNt">Notes print as</label><select id="stNt"><option value="foot"' + (notes === 'foot' ? ' selected' : '') + '>Footnotes</option><option value="end"' + (notes === 'end' ? ' selected' : '') + '>Endnotes</option></select></div>' +
@@ -1275,6 +1288,7 @@ function openSettings() {
     else if (t.id === 'stZm') P.zoom = +t.value;
     else if (t.id === 'stPN') P.pageNumbers = t.checked;
     else if (t.id === 'stAu') P.author = t.value.trim();
+    else if (t.id === 'stFmt') P.exportFmt = t.value;
     else if (t.id === 'stDef') P.defStyle = t.value;
     else if (t.id === 'stSt') { const was = style; style = t.value; const rh = $('stRH'); if (rh && PE.isNB(style) !== PE.isNB(was)) { if (PE.isNB(style) && rh.value === 'References') rh.value = 'Bibliography'; else if (!PE.isNB(style) && rh.value === 'Bibliography') rh.value = 'References'; } }
     else if (t.id === 'stNt') notes = t.value;
@@ -1288,7 +1302,7 @@ function openSettings() {
     else if (t.closest('#stSave')) {
       if ($('stAu')) P.author = $('stAu').value.trim();
       const langChanged = P.lang !== S.prefs.lang;
-      S.prefs = normPrefs(P); savePrefs(); applyPrefs();
+      S.prefs = normPrefs(P); savePrefs(); applyPrefs(); syncExportLabel(); if (S.panel === 'export') renderExport();
       if (p) {
         const ch = { notes }; const rh = $('stRH'); if (rh) ch.refHeading = rh.value.trim() || (PE.isNB(style) ? 'Bibliography' : 'References');
         setPaper(ch);
@@ -1482,30 +1496,58 @@ function exportCheck() {
   return { pr, typed, notes: S.blocks.reduce((a, b) => a + (b.t === 'tbl' ? 0 : PE.parseInline(b.text).filter(g => g.t === 'note').length), 0), heads: S.blocks.filter(b => b.t === 'h').length, paras: tb.length, unrev: tb.filter(b => !b.ok).length, words: S.blocks.reduce((a, b) => a + blockWords(b), 0) };
 }
 function renderExport() {
-  $('dTitle').textContent = 'Export to Word';
+  $('dTitle').textContent = 'Export to ' + fmt().name;
   const p = S.paper; const c = exportCheck();
   let h = '<div class="stats"><div><b>' + c.words.toLocaleString() + '</b><span>words</span></div><div><b>' + c.heads + '</b><span>headings</span></div><div><b>' + c.paras + '</b><span>paragraphs</span></div><div><b>' + c.notes + '</b><span>' + (PE.isNB(p.style) ? 'notes' : p.notes === 'end' ? 'endnotes' : 'footnotes') + '</span></div><div><b>' + c.pr.list.length + '</b><span>references</span></div></div>';
   const P = S.prefs;
-  h += '<p class="small">' + esc(PE.STYLES[p.style]) + ' · ' + (p.notes === 'end' ? 'endnotes' : 'footnotes') + ' · ' + esc(P.type.body.font) + ' ' + P.type.body.size + ' pt · line spacing ' + P.spacing + (P.pageNumbers ? ' · page numbers' : '') + ' · ' + esc(langName(P.lang)) + '. <button class="lnk" id="xSet">Change in Settings</button></p>';
+  h += '<p class="small">' + esc(PE.STYLES[p.style]) + ' · ' + (p.notes === 'end' ? 'endnotes' : 'footnotes') + ' · ' + esc(P.type.body.font) + ' ' + P.type.body.size + ' pt · line spacing ' + P.spacing + (P.pageNumbers ? ' · page numbers' : '') + ' · ' + esc(langName(P.lang)) + '.</p><p class="small">Format: <b>' + esc(fmt().name) + ' (' + fmt().ext + ')</b>. <button class="lnk" id="xSet">Change the format or styles in Settings</button></p>';
   if (c.pr.missing.length) h += '<div class="note warn">' + c.pr.missing.length + ' citation key' + (c.pr.missing.length > 1 ? 's are' : ' is') + ' not in your library and will print as “?key”: ' + c.pr.missing.map(esc).join(', ') + '.</div>';
   const unc = c.pr.list.filter(r => !c.pr.cited[r.key]);
   if (unc.length) h += '<div class="note">' + unc.length + ' entr' + (unc.length > 1 ? 'ies' : 'y') + ' in the reference list ' + (unc.length > 1 ? 'are' : 'is') + ' not cited anywhere in the text: ' + unc.slice(0, 5).map(r => esc(PE.inTextNames(r, p.style) + ' ' + (r.year || 'n.d.'))).join(', ') + (unc.length > 5 ? '…' : '') + '. ' + (unc.length > 1 ? 'They' : 'It') + ' will still be listed; remove ' + (unc.length > 1 ? 'them' : 'it') + ' under References if you don’t want ' + (unc.length > 1 ? 'them' : 'it') + '.</div>';
   if (c.typed.length) h += '<div class="note warn">' + c.typed.length + ' citation' + (c.typed.length > 1 ? 's are' : ' is') + ' still typed by hand, so ' + (c.typed.length > 1 ? 'they' : 'it') + ' won’t follow the reference style: ' + c.typed.slice(0, 5).map(esc).join(', ') + (c.typed.length > 5 ? '…' : '') + '</div>';
   if (c.unrev) h += '<p class="small muted">' + c.unrev + ' paragraph' + (c.unrev > 1 ? 's are' : ' is') + ' not yet marked as edited. This does not stop the export.</p>';
   h += '<button class="primary" id="xGo" style="width:100%;min-height:46px;font-size:16px">' + (LOCAL ? 'Make ' : 'Download ') + esc(fileName()) + '</button><p class="small muted" id="xMsg"></p>';
-  h += '<p class="small muted">The Word file uses real heading styles (so Word’s navigation pane and table of contents work), real footnotes, and a reference list with hanging indents. Image placeholders are printed in grey where images need to go back in.</p>';
+  h += '<p class="small muted">' + ({ docx: 'The Word file uses real heading styles (so Word’s navigation pane and table of contents work), real footnotes, block quotations in their own style, and a reference list with hanging indents. Image placeholders are printed in grey where images need to go back in.',
+    pdf: 'The PDF uses your text styles on A4 pages, with block quotations indented and page numbers if you chose them. Notes print as numbered endnotes before the reference list, because the PDF is laid out without room for footnotes. Fonts are Liberation Serif or Liberation Sans, which match Times New Roman and Arial in size and spacing.',
+    md: 'Markdown keeps headings, bold and italic, lists, tables and block quotations (as > lines). Notes become footnotes ([^1]) and the reference list follows the text.',
+    txt: 'Plain text keeps the words only: headings on their own lines, block quotations indented, notes numbered [1] and listed at the end with the references.' })[fmtKey()] + '</p>';
   $('dBody').innerHTML = h;
 }
-const fileName = () => ((S.paper.title || 'paper').replace(/[^\p{L}\p{N} _-]+/gu, '').trim().slice(0, 80) || 'paper') + '.docx';
+const fileName = () => ((S.paper.title || 'paper').replace(/[^\p{L}\p{N} _-]+/gu, '').trim().slice(0, 80) || 'paper') + fmt().ext;
+/* ---------------- export formats: Word, PDF, Markdown, plain text (chosen in Settings) ---------------- */
+const FMTS = { docx: { name: 'Word', ext: '.docx', type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }, pdf: { name: 'PDF', ext: '.pdf', type: 'application/pdf' }, md: { name: 'Markdown', ext: '.md', type: 'text/markdown' }, txt: { name: 'Plain text', ext: '.txt', type: 'text/plain' } };
+const fmtKey = () => FMTS[S.prefs && S.prefs.exportFmt] ? S.prefs.exportFmt : 'docx';
+const fmt = () => FMTS[fmtKey()];
+const SANS_FONT = /Calibri|Arial|Helvetica/i;
+function pdfFontFamilies() {
+  const u = (f) => new URL('pdffonts/' + f, location.href).href;
+  const fam = (n) => ({ normal: u('Liberation' + n + '-Regular.ttf'), bold: u('Liberation' + n + '-Bold.ttf'), italics: u('Liberation' + n + '-Italic.ttf'), bolditalics: u('Liberation' + n + '-BoldItalic.ttf') });
+  return { Serif: fam('Serif'), Sans: fam('Sans') };
+}
+function syncExportLabel() { const b = $('bExport'); if (b) b.textContent = 'Export to ' + fmt().name; }
 async function doExport() {
-  const msg = $('xMsg'); const btn = $('xGo');
-  btn.disabled = true; msg.textContent = 'Building the Word file…';
+  const msg = $('xMsg'); const btn = $('xGo'); const F = fmt(), k = fmtKey();
+  btn.disabled = true; msg.textContent = 'Building the ' + (k === 'docx' ? 'Word' : F.name) + ' file…';
   try {
     flushSave();
-    const D = await loadLib('docx');
     const p = S.paper; const byKey = refsByKey(); const pr = PE.paperRefs(p, S.blocks, byKey, refsById());
-    const { doc } = PE.buildDocx(D, p, S.blocks, pr.list, byKey, { type: S.prefs.type, spacing: +S.prefs.spacing, pageNumbers: S.prefs.pageNumbers, refHeading: p.refHeading, notes: p.notes === 'end' ? 'end' : 'foot', lang: S.prefs.lang, author: S.prefs.author });
-    const blob = await D.Packer.toBlob(doc);
+    const P = S.prefs;
+    let blob;
+    if (k === 'docx') {
+      const D = await loadLib('docx');
+      const { doc } = PE.buildDocx(D, p, S.blocks, pr.list, byKey, { type: P.type, spacing: +P.spacing, pageNumbers: P.pageNumbers, refHeading: p.refHeading, notes: p.notes === 'end' ? 'end' : 'foot', lang: P.lang, author: P.author });
+      blob = await D.Packer.toBlob(doc);
+    } else {
+      const fd = PE.flowDoc(p, S.blocks, pr.list, byKey, { refHeading: p.refHeading });
+      if (k === 'md') blob = new Blob([PE.toMarkdown(fd)], { type: F.type + ';charset=utf-8' });
+      else if (k === 'txt') blob = new Blob([PE.toPlainText(fd)], { type: F.type + ';charset=utf-8' });
+      else {
+        const pm = await loadLib('pdfMake');
+        const famOf = (t) => SANS_FONT.test(t.font) ? 'Sans' : 'Serif';
+        const def = PE.toPdfDef(fd, { type: P.type, spacing: +P.spacing, pageNumbers: P.pageNumbers, title: PE.plain(p.title || '') || 'Paper', author: P.author, font: famOf(P.type.body), fam: famOf });
+        blob = await new Promise((res, rej) => { try { pm.createPdf(def, null, pdfFontFamilies()).getBlob(res); } catch (e) { rej(e); } });
+      }
+    }
     await saveFile(fileName(), blob, msg);
   } catch (e) {
     const code = e && e.code;

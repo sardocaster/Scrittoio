@@ -1,6 +1,6 @@
 /* Scrittoio service worker: keeps the app on the device so it opens without internet. */
-const CACHE = 'scrittoio-1ba6cb81bf';
-const SHELL = ["./", "index.html", "fonts.css", "manifest.webmanifest", "lib/mammoth.browser.min.js", "lib/docx.iife.js", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "favicon.png", "app.f79e4f235d.js", "core.dc6a3d15e5.js", "stylemap.ca4cbdfd90.js", "fonts/f267d5ef5.woff2", "fonts/f2c893931.woff2", "fonts/f71d517d3.woff2", "fonts/f8eff34b5.woff2", "fonts/f904ac685.woff2", "fonts/f988aaad3.woff2"];
+const CACHE = 'scrittoio-5b6368465b';
+const SHELL = ["./", "index.html", "fonts.css", "manifest.webmanifest", "lib/mammoth.browser.min.js", "lib/docx.iife.js", "lib/pdfmake.min.js", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "favicon.png", "app.dd1cb392d1.js", "core.7637a0cb9b.js", "stylemap.ca4cbdfd90.js", "fonts/f267d5ef5.woff2", "fonts/f2c893931.woff2", "fonts/f71d517d3.woff2", "fonts/f8eff34b5.woff2", "fonts/f904ac685.woff2", "fonts/f988aaad3.woff2", "pdffonts/LiberationSans-Bold.ttf", "pdffonts/LiberationSans-BoldItalic.ttf", "pdffonts/LiberationSans-Italic.ttf", "pdffonts/LiberationSans-Regular.ttf", "pdffonts/LiberationSerif-Bold.ttf", "pdffonts/LiberationSerif-BoldItalic.ttf", "pdffonts/LiberationSerif-Italic.ttf", "pdffonts/LiberationSerif-Regular.ttf"];
 const KEEP = [CACHE, 'scrittoio-thes-1', 'scrittoio-fonts-1'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));

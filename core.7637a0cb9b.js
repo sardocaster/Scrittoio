@@ -680,7 +680,7 @@
      opt.type: {title,h1,h2,h3,h4,body} each {font, size (pt), b, i}. opt.notes: 'foot' | 'end'. opt.lang: e.g. 'en-AU'. */
   PE.defaultType = function (font, size) {
     font = font || 'Times New Roman'; size = +size || 12;
-    return { title: { font, size: size + 6, b: true, i: false }, h1: { font, size: size + 2, b: true, i: false }, h2: { font, size: size + 1, b: true, i: false }, h3: { font, size, b: true, i: true }, h4: { font, size, b: false, i: true }, body: { font, size, b: false, i: false } };
+    return { title: { font, size: size + 6, b: true, i: false }, h1: { font, size: size + 2, b: true, i: false }, h2: { font, size: size + 1, b: true, i: false }, h3: { font, size, b: true, i: true }, h4: { font, size, b: false, i: true }, body: { font, size, b: false, i: false }, q: { font, size: Math.max(8, size - 1), b: false, i: false } };
   };
   PE.buildDocx = function (D, paper, blocks, refList, refsByKey, opt) {
     opt = Object.assign({ font: 'Times New Roman', size: 12, spacing: 1.5, pageNumbers: true, refHeading: 'References', notes: 'foot', lang: '' }, opt || {});
@@ -761,7 +761,7 @@
           { id: 'Normal', name: 'Normal', run: { font: B.font, size: sz, bold: !!B.b, italics: !!B.i }, paragraph: { spacing: { line, after: 120 } } },
           { id: 'Subtitle', name: 'Subtitle', basedOn: 'Normal', next: 'Normal', run: { font: T.title.font, size: hp(Math.max(T.body.size, T.title.size - 4)), italics: true, bold: false }, paragraph: { spacing: { after: 120 } } },
           { id: 'AuthorLine', name: 'Author', basedOn: 'Normal', next: 'Normal', run: { font: B.font, size: sz, bold: false, italics: false }, paragraph: { spacing: { after: 360 } } },
-          { id: 'BlockQuote', name: 'Block Quote', basedOn: 'Normal', next: 'Normal', run: { size: Math.max(18, sz - 2) }, paragraph: { indent: { left: 720, right: 720 }, spacing: { line: 240, before: 120, after: 120 } } },
+          { id: 'BlockQuote', name: 'Block Quote', basedOn: 'Normal', next: 'Normal', run: rs(T.q || { font: B.font, size: Math.max(8, T.body.size - 1), b: false, i: false }), paragraph: { indent: { left: 720, right: 720 }, spacing: { line: 240, before: 60, after: 180 } } },
           { id: 'Reference', name: 'Reference', basedOn: 'Normal', next: 'Reference', run: { font: B.font, size: sz, bold: false, italics: false }, paragraph: { indent: { left: 720, hanging: 720 }, spacing: { line: 240, after: 120 } } },
           { id: 'TableText', name: 'Table Text', basedOn: 'Normal', run: { size: Math.max(16, sz - 2) }, paragraph: { spacing: { line: 240, after: 0 } } },
           { id: 'Placeholder', name: 'Image Placeholder', basedOn: 'Normal', run: { italics: true, color: '808080' } },
@@ -854,6 +854,158 @@
     };
   };
 
+
+
+  /* ---------------- other export formats: Markdown, plain text, PDF ----------------
+     PE.flowDoc turns a paper into a simple list of items made of styled pieces, with notes numbered
+     in reading order and the reference list formatted. Each format is then drawn from that list. */
+  PE.flowDoc = function (paper, blocks, refList, refsByKey, opt) {
+    opt = opt || {};
+    const style = paper.style || 'chicago', nb = PE.isNB(style);
+    const sfx = PE.yearSuffixes(refList);
+    const seen = new Set(); const notes = [];
+    const addNote = (markup, out) => { notes.push(null); const n = notes.length; out.push({ note: n }); notes[n - 1] = segs(markup, true); };
+    const segs = (text, inNote) => {
+      const out = [];
+      const gs = PE.parseInline(text || '');
+      for (const g of (nb && !inNote ? PE.hugGroups(gs) : gs)) {
+        if (g.t === 'text') { if (g.text) out.push({ text: g.text, b: !!g.b, i: !!g.i }); }
+        else if (g.t === 'cite') {
+          if (!nb) out.push({ text: PE.formatCite(g.items, refsByKey, style, sfx), b: !!g.b, i: !!g.i });
+          else if (inNote) out.push(...segs(PE.formatNoteCite(g.items, refsByKey, seen, true), true));
+          else addNote(PE.formatNoteCite(g.items, refsByKey, seen) + '.', out);
+        } else if (g.t === 'note') {
+          if (inNote) { out.push({ text: ' (' + PE.plain(g.text, refsByKey, style) + ')' }); continue; }
+          addNote(nb ? PE.nbNoteText(g.text, refsByKey, seen) : g.text, out);
+        }
+      }
+      return out;
+    };
+    const items = [];
+    if (paper.title) items.push({ k: 'title', s: segs(paper.title) });
+    if (paper.subtitle) items.push({ k: 'subtitle', s: segs(paper.subtitle) });
+    if (paper.authorLine) items.push({ k: 'author', s: segs(paper.authorLine) });
+    for (const b of blocks) {
+      if (b.t === 'h') items.push({ k: 'h', lvl: Math.min(4, b.lvl || 1), s: segs(b.text) });
+      else if (b.t === 'q') items.push({ k: 'q', s: segs(b.text) });
+      else if (b.t === 'li') items.push({ k: 'li', ord: !!b.ord, lvl: Math.min(3, b.lvl || 0), s: segs(b.text) });
+      else if (b.t === 'fig') items.push({ k: 'fig', s: [{ text: '[' + PE.plain(b.text) + ']' }] });
+      else if (b.t === 'tbl') items.push({ k: 'tbl', rows: b.rows.map(r => r.map(c => segs(c || ''))) });
+      else items.push({ k: 'p', s: segs(b.text) });
+    }
+    const refs = refList.map(r => segs(PE.formatRef(r, style, sfx[r.id]), true));
+    return { items, notes, refs, refHeading: opt.refHeading || (nb ? 'Bibliography' : 'References'), notesHeading: 'Notes', style };
+  };
+  const joinSegs = (ss, f) => { const out = []; for (const x of ss) out.push(x.note ? f.note(x.note) : f.text(x)); return out.join(''); };
+  // Markdown: *italic*, **bold**, footnotes as [^1], block quotes with >.
+  PE.toMarkdown = function (fd) {
+    const escMd = (t) => t.replace(/([\\`*_[\]#<>|])/g, '\\$1');
+    const md = (ss) => joinSegs(ss, {
+      note: (n) => '[^' + n + ']',
+      text: (x) => { const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(x.text); if (!m[2]) return x.text; const w = (x.b ? '**' : '') + (x.i ? '*' : ''); return m[1] + w + escMd(m[2]) + w.split('').reverse().join('') + m[3]; }
+    });
+    const out = []; let olN = [];
+    let prev = '';
+    for (const it of fd.items) {
+      const t = md(it.s || []);
+      if (it.k !== 'li') olN = [];
+      if (prev === 'li' && it.k !== 'li') out.push('');
+      if (prev === 'q' && it.k !== 'q') out.push('');
+      switch (it.k) {
+        case 'title': out.push('# ' + t, ''); break;
+        case 'subtitle': out.push('*' + t.replace(/^\*+|\*+$/g, '') + '*', ''); break;
+        case 'author': out.push(t, ''); break;
+        case 'h': out.push('#'.repeat(Math.min(6, it.lvl + 1)) + ' ' + t, ''); break;
+        case 'q': if (prev === 'q') out.push('>'); out.push('> ' + t); break;
+        case 'li': { olN[it.lvl] = (olN[it.lvl] || 0) + 1; olN.length = it.lvl + 1; out.push('   '.repeat(it.lvl) + (it.ord ? olN[it.lvl] + '. ' : '- ') + t); break; }
+        case 'fig': out.push(escMd(t), ''); break;
+        case 'tbl': {
+          const rows = it.rows.map(r => r.map(c => md(c).replace(/\n/g, ' ')));
+          const n = Math.max(1, ...rows.map(r => r.length));
+          const line = (r) => '| ' + Array.from({ length: n }, (_, i) => r[i] || '').join(' | ') + ' |';
+          out.push(line(rows[0] || []), '|' + ' --- |'.repeat(n), ...rows.slice(1).map(line), ''); break;
+        }
+        default: out.push(t, '');
+      }
+      prev = it.k;
+    }
+    if (prev === 'li' || prev === 'q') out.push('');
+    if (fd.refs.length) { out.push('## ' + fd.refHeading, ''); for (const r of fd.refs) out.push(md(r), ''); }
+    if (fd.notes.length) { fd.notes.forEach((n, i) => out.push('[^' + (i + 1) + ']: ' + md(n))); out.push(''); }
+    return out.join('\n').replace(/\n{3,}/g, '\n\n');
+  };
+  // Plain text: notes as [1], block quotes indented, notes and references at the end.
+  PE.toPlainText = function (fd) {
+    const tx = (ss) => joinSegs(ss, { note: (n) => '[' + n + ']', text: (x) => x.text });
+    const out = []; const olN = [];
+    let prev = '';
+    for (const it of fd.items) {
+      const t = tx(it.s || []);
+      if (prev === 'li' && it.k !== 'li') out.push('');
+      switch (it.k) {
+        case 'title': out.push(t, '='.repeat(Math.min(72, Math.max(3, t.length))), ''); break;
+        case 'h': if (it.lvl === 1) out.push(t, '-'.repeat(Math.min(72, Math.max(3, t.length))), ''); else out.push(t, ''); break;
+        case 'q': out.push('    ' + t, ''); break;
+        case 'li': { olN[it.lvl] = (it.ord ? (prev === 'li' ? (olN[it.lvl] || 0) : 0) : 0) + 1; out.push('  '.repeat(it.lvl) + (it.ord ? olN[it.lvl] + '. ' : '• ') + t); break; }
+        case 'tbl': for (const r of it.rows) out.push(r.map(tx).join('\t')); out.push(''); break;
+        default: out.push(t, '');
+      }
+      prev = it.k;
+    }
+    if (prev === 'li') out.push('');
+    if (fd.notes.length) { out.push(fd.notesHeading, ''); fd.notes.forEach((n, i) => out.push((i + 1) + '. ' + tx(n))); out.push(''); }
+    if (fd.refs.length) { out.push(fd.refHeading, ''); for (const r of fd.refs) out.push(tx(r), ''); }
+    return out.join('\n').replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '') + '\n';
+  };
+  // PDF (pdfmake document): notes print as endnotes, since PDF pages are laid out without footnote space.
+  PE.toPdfDef = function (fd, opt) {
+    opt = opt || {};
+    const T = opt.type || PE.defaultType('Times New Roman', 12);
+    const lh = Math.max(1, (+opt.spacing || 1.5) * 1.15);
+    const run = (ss, extra) => ss.map(x => x.note ? Object.assign({ text: String(x.note), sup: true }, extra || {}) : Object.assign({ text: x.text, bold: x.b || undefined, italics: x.i || undefined }, extra || {}));
+    const ty = (t) => Object.assign({ fontSize: t.size, bold: !!t.b, italics: !!t.i }, opt.fam ? { font: opt.fam(t) } : {});
+    const content = [];
+    let list = null;
+    const flushList = () => { if (list) { content.push(list.node); list = null; } };
+    for (const it of fd.items) {
+      if (it.k !== 'li') flushList();
+      switch (it.k) {
+        case 'title': content.push(Object.assign({ text: run(it.s), margin: [0, 0, 0, 6] }, ty(T.title))); break;
+        case 'subtitle': content.push({ text: run(it.s), italics: true, fontSize: Math.max(T.body.size, T.title.size - 4), margin: [0, 0, 0, 6] }); break;
+        case 'author': content.push({ text: run(it.s), fontSize: T.body.size, margin: [0, 0, 0, 18] }); break;
+        case 'h': { const t = T['h' + it.lvl] || T.h3; content.push(Object.assign({ text: run(it.s), margin: [0, it.lvl === 1 ? 16 : 10, 0, 6], headlineLevel: it.lvl }, ty(t))); break; }
+        case 'q': { const t = T.q || { size: Math.max(8, T.body.size - 1), b: false, i: false }; content.push(Object.assign({ text: run(it.s), margin: [36, 2, 36, 8], lineHeight: 1.1 }, ty(t))); break; }
+        case 'li': {
+          if (!list || list.ord !== it.ord) { flushList(); list = { ord: it.ord, node: it.ord ? { ol: [], margin: [0, 0, 0, 8], lineHeight: lh } : { ul: [], margin: [0, 0, 0, 8], lineHeight: lh } }; }
+          (list.node.ol || list.node.ul).push({ text: run(it.s), margin: [it.lvl * 18, 0, 0, 2] }); break;
+        }
+        case 'fig': content.push({ text: run(it.s), color: '#777777', margin: [0, 0, 0, 8] }); break;
+        case 'tbl': { const n = Math.max(1, ...it.rows.map(r => r.length)); content.push({ table: { headerRows: 1, widths: Array(n).fill('*'), body: it.rows.map(r => Array.from({ length: n }, (_, i) => ({ text: run(r[i] || []), fontSize: Math.max(8, T.body.size - 2) }))) }, layout: 'lightHorizontalLines', margin: [0, 4, 0, 10] }); break; }
+        default: content.push({ text: run(it.s), margin: [0, 0, 0, 8], lineHeight: lh });
+      }
+    }
+    flushList();
+    // keep each heading on the same page as the first lines that follow it
+    for (let i = content.length - 2; i >= 0; i--) {
+      if (content[i].headlineLevel && !content[i + 1].headlineLevel && !content[i + 1].table) content.splice(i, 2, { stack: [content[i], content[i + 1]], unbreakable: true });
+    }
+    const small = Math.max(8, T.body.size - 2);
+    if (fd.notes.length) {
+      content.push(Object.assign({ text: fd.notesHeading, margin: [0, 18, 0, 6] }, ty(T.h1)));
+      fd.notes.forEach((n, i) => content.push({ columns: [{ width: 22, text: (i + 1) + '.', fontSize: small }, { width: '*', text: run(n), fontSize: small }], columnGap: 4, margin: [0, 0, 0, 4] }));
+    }
+    if (fd.refs.length) {
+      content.push(Object.assign({ text: fd.refHeading, margin: [0, 18, 0, 6] }, ty(T.h1)));
+      for (const r of fd.refs) content.push({ text: run(r), margin: [36, 0, 0, 6], leadingIndent: -36, fontSize: T.body.size });
+    }
+    return {
+      info: { title: opt.title || 'Paper', author: opt.author || '', creator: 'Scrittoio', producer: 'Scrittoio' },
+      pageSize: 'A4', pageMargins: [72, 72, 72, 72],
+      defaultStyle: { font: opt.font || 'Serif', fontSize: T.body.size },
+      footer: opt.pageNumbers === false ? undefined : (cur) => ({ text: String(cur), alignment: 'center', fontSize: Math.max(8, T.body.size - 2), margin: [0, 30, 0, 0] }),
+      content
+    };
+  };
 
   /* ---------------- editing model: markup <-> units ----------------
      A paragraph is a list of units: one per character {ch,b,i}, or one per citation / note {raw}.
