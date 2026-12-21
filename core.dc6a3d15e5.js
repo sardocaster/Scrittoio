@@ -622,7 +622,7 @@
     const au = r.authors.length ? chicagoNames(r.authors) : r.editors.length ? chicagoNames(r.editors, true) : '';
     const head = au ? end(au) + ' ' + end(y) : end(it(ttl)) + ' ' + end(y);
     const pubBits = [r.place, r.publisher].filter(Boolean).join(': ');
-    const ed = r.edition ? (/^\d+$/.test(r.edition) ? r.edition + (r.edition == 2 ? 'nd' : r.edition == 3 ? 'rd' : 'th') + ' ed.' : r.edition) : '';
+    const ed = r.edition ? (/^\d+$/.test(r.edition) ? r.edition + (r.edition == 2 ? 'nd' : r.edition == 3 ? 'rd' : 'th') + ' ed.' : /\b(ed\.?|edn|edition)$/i.test(r.edition) ? r.edition : r.edition + ' ed.') : '';
     let s;
     switch (r.type) {
       case 'article':
@@ -966,7 +966,7 @@
       const pubIn = [[r.place, r.publisher].filter(Boolean).join(': '), y].filter(Boolean).join(', ');
       const L = loc ? ', ' + loc : '';
       const link = r.doi ? 'https://doi.org/' + r.doi.replace(/^https?:\/\/(dx\.)?doi\.org\//, '') : r.url || '';
-      const ed = r.edition ? (/^\d+$/.test(r.edition) ? r.edition + (r.edition == 2 ? 'nd' : r.edition == 3 ? 'rd' : 'th') + ' ed.' : r.edition) : '';
+      const ed = r.edition ? (/^\d+$/.test(r.edition) ? r.edition + (r.edition == 2 ? 'nd' : r.edition == 3 ? 'rd' : 'th') + ' ed.' : /\b(ed\.?|edn|edition)$/i.test(r.edition) ? r.edition : r.edition + ' ed.') : '';
       let s;
       switch (r.type) {
         case 'article':
@@ -991,7 +991,7 @@
     const y = r.year || 'n.d.'; const ttl = (r.title || '').trim();
     const pubY = [[r.place, r.publisher].filter(Boolean).join(': '), y].filter(Boolean).join(', ');
     const nat = (l) => { const f = l.map(a => (a.given ? a.given + ' ' : '') + a.family); return f.length <= 2 ? f.join(' and ') : f.slice(0, -1).join(', ') + ', and ' + f[f.length - 1]; };
-    const ed = r.edition ? (/^\d+$/.test(r.edition) ? r.edition + (r.edition == 2 ? 'nd' : r.edition == 3 ? 'rd' : 'th') + ' ed.' : r.edition) : '';
+    const ed = r.edition ? (/^\d+$/.test(r.edition) ? r.edition + (r.edition == 2 ? 'nd' : r.edition == 3 ? 'rd' : 'th') + ' ed.' : /\b(ed\.?|edn|edition)$/i.test(r.edition) ? r.edition : r.edition + ' ed.') : '';
     const head = au ? end2(au) + ' ' : '';
     let s;
     switch (r.type) {

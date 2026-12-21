@@ -1224,13 +1224,20 @@ function typeRowHTML(k, label, v) {
 }
 function settingsPreview(P, style, notes) {
   const nb = PE.isNB(style);
-  const r = { key: 'sample', type: 'book', authors: [{ family: 'Ferraro', given: 'Giulia' }], editors: [], year: '2019', title: 'Le torri di pietra', publisher: 'Carocci', place: 'Rome' };
-  const refs = { sample: r };
-  const cite = nb ? '<sup>1</sup>' : esc(PE.formatCite([{ key: 'sample', loc: '42' }], refs, style));
-  const note = nb ? PE.plain(PE.formatNoteCite([{ key: 'sample', loc: '42' }], refs, new Set()) + '.') : 'A footnote in the same text style.';
-  return '<div class="pv" id="setPv" lang="' + esc(P.lang) + '"><div class="pv-t">The stone towers of Sardinia</div><div class="pv-h1">1. Introduction</div><div class="pv-h2">Building techniques</div><div class="pv-h3">Corbelled vaults</div>' +
-    '<p class="pv-b">The nuraghi were raised in dry-stone courses, each set slightly inward, <i>without mortar</i> and with <b>remarkable</b> precision ' + cite + '.' + (nb ? '' : '<sup>1</sup>') + '</p>' +
-    '<div class="pv-n">1. ' + esc(note) + '</div><div class="pv-r">' + inlineHTML(PE.formatRef(r, style), { refs: {}, style: 'chicago' }) + '</div>' +
+  // Sample text written for Scrittoio (not quoted from either book); the two works cited are real.
+  const sum = { key: 'summerson1980', type: 'book', authors: [{ family: 'Summerson', given: 'John' }], editors: [], year: '1980', title: 'The Classical Language of Architecture', edition: 'Rev. and enl.', publisher: 'Thames and Hudson', place: 'London' };
+  const wit = { key: 'wittkower1949', type: 'book', authors: [{ family: 'Wittkower', given: 'Rudolf' }], editors: [], year: '1949', title: 'Architectural Principles in the Age of Humanism', edition: '', publisher: 'Warburg Institute', place: 'London' };
+  const refs = { summerson1980: sum, wittkower1949: wit };
+  const seen = new Set();
+  const c1 = nb ? '<sup>1</sup>' : ' ' + esc(PE.formatCite([{ key: 'summerson1980' }], refs, style));
+  const c2 = nb ? '<sup>2</sup>' : ' ' + esc(PE.formatCite([{ key: 'wittkower1949' }], refs, style));
+  const n1 = nb ? PE.plain(PE.formatNoteCite([{ key: 'summerson1980' }], refs, seen) + '.') : 'The orders are treated here as conventions of use rather than as fixed rules of proportion.';
+  const n2 = nb ? PE.plain(PE.formatNoteCite([{ key: 'wittkower1949' }], refs, seen) + '.') : '';
+  const list = [sum, wit].sort((a, b) => a.authors[0].family.localeCompare(b.authors[0].family));
+  return '<div class="pv" id="setPv" lang="' + esc(P.lang) + '"><div class="pv-t">The grammar of the orders</div><div class="pv-h1">1. Introduction</div><div class="pv-h2">A classical vocabulary</div><div class="pv-h3">Column, entablature and pediment</div>' +
+    '<p class="pv-b">Read as a <i>language</i>, the classical tradition offers architects a shared vocabulary of columns, entablatures and pediments, and a <b>grammar</b> for combining them' + c1 + '.' + (nb ? '' : '<sup>1</sup>') + ' Renaissance architects grounded the same vocabulary in harmonic proportion, so that the height of a column and the plan of a room could share one system of ratios' + c2 + '.</p>' +
+    '<div class="pv-n">1. ' + esc(n1) + (n2 ? '<br>2. ' + esc(n2) : '') + '</div>' +
+    list.map(r => '<div class="pv-r">' + inlineHTML(PE.formatRef(r, style), { refs: {}, style: 'chicago' }) + '</div>').join('') +
     '<div class="small muted">' + (notes === 'end' ? 'Notes print as endnotes.' : 'Notes print as footnotes.') + '</div></div>';
 }
 function openSettings() {
