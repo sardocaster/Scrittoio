@@ -92,6 +92,7 @@ async function kick() {
     }
   }
   qRunning = false; showSave();
+  if (LOCAL) driveSoon();
 }
 let saveTimer = null, pendingSave = false;
 function showSave() {
@@ -262,7 +263,7 @@ async function deletePaper(id) {
   const ok = await confirmBox('Delete “' + (p.title || 'Untitled paper') + '”?', 'The paper and its text are removed from your cloud space. References stay in your library.', 'Delete paper');
   if (!ok) return;
   for (let i = 0; i < (p.chunks || 0) + 2; i++) put('body-' + id + '-' + i, null);
-  put('paper-' + id, null);
+  put('paper-' + id, null); drvNoteDeleted('papers', id);
   S.papers = S.papers.filter(x => x.id !== id);
   if (S.paper && S.paper.id === id) { S.paper = null; location.hash = ''; }
   renderHome();
@@ -297,7 +298,7 @@ function saveNow() {
   const i = S.papers.findIndex(x => x.id === p.id); if (i >= 0) S.papers[i] = meta;
   showSave();
 }
-function saveRef(r) { S.refs.set(r.id, r); put('ref-' + r.id, Object.assign({ kind: 'ref' }, r)); }
+function saveRef(r) { r.updated = Date.now(); S.refs.set(r.id, r); put('ref-' + r.id, Object.assign({ kind: 'ref' }, r)); }
 function setPaper(changes) { Object.assign(S.paper, changes); scheduleSave(); }
 
 /* ---------------- undo ---------------- */
@@ -801,7 +802,7 @@ function editRef(r, isNew, onSaved, opts) {
   if ($('fDel')) $('fDel').onclick = async () => {
     closeModal();
     if (!await confirmBox('Delete this reference from your library?', 'Citations of @' + r.key + ' will show as missing until you add it again.', 'Delete reference')) return;
-    S.refs.delete(r.id); put('ref-' + r.id, null);
+    S.refs.delete(r.id); put('ref-' + r.id, null); drvNoteDeleted('refs', r.id);
     if (S.paper) setPaper({ refIds: (S.paper.refIds || []).filter(x => x !== r.id) });
     renderPaper();
   };
@@ -1213,7 +1214,7 @@ function applyPrefs(target, P) {
   loadWebFonts(P.type);
   if (!target) syncExportLabel();
 }
-function savePrefs() { put('prefs', Object.assign({ kind: 'prefs', id: 'prefs' }, S.prefs)); }
+function savePrefs() { S.prefs.updated = Date.now(); put('prefs', Object.assign({ kind: 'prefs', id: 'prefs' }, S.prefs)); }
 const langName = (l) => (LANGS.find(x => x[0] === l) || [l, l])[1];
 function setStyle(v) {
   const p = S.paper; if (!p || p.style === v) return;
@@ -1265,6 +1266,7 @@ function openSettings() {
     '<div class="row"><div><label for="stSp">Line spacing</label><select id="stSp">' + [[1, 'Single'], [1.15, '1.15'], [1.5, '1.5'], [2, 'Double']].map(([v, n]) => '<option value="' + v + '"' + (+P.spacing === v ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></div>' +
     '<div><label for="stZm">Size on screen</label><select id="stZm">' + [[0.9, '90%'], [1, '100%'], [1.1, '110%'], [1.25, '125%'], [1.5, '150%']].map(([v, n]) => '<option value="' + v + '"' + (+P.zoom === v ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></div></div>' +
     '<label class="chkl"><input type="checkbox" id="stPN"' + (P.pageNumbers ? ' checked' : '') + '> Page numbers in the Word file’s footer</label>' +
+    (LOCAL ? '<h3>Google Drive sync</h3><div id="drvBox"></div>' : '') +
     '<h3>Export</h3><label for="stFmt">Export format</label><select id="stFmt">' + [['docx', 'Word (.docx)'], ['pdf', 'PDF (.pdf)'], ['md', 'Markdown (.md)'], ['txt', 'Plain text (.txt)']].map(([v, n]) => '<option value="' + v + '"' + (P.exportFmt === v ? ' selected' : '') + '>' + n + '</option>').join('') + '</select>' +
     '<label for="stAu">Author and Last saved by</label><input id="stAu" style="width:100%" value="' + esc(P.author || '') + '" placeholder="Your name">' +
     '<p class="small muted">Shown in the file’s properties (in Word under File, Info; in PDF readers under Document Properties). Word replaces Last saved by with its own user name when you save the file again in Word.</p>' +
@@ -1277,6 +1279,7 @@ function openSettings() {
     '<p class="small muted" id="stVer">Scrittoio version ' + esc((document.querySelector('meta[name=dt-version]') || {}).content || 'dev') + '</p>' +
     '<div class="foot"><button id="stReset">Reset to defaults</button><span class="spacer"></span><button id="stCancel">Cancel</button><button class="primary" id="stSave">Save settings</button></div>');
   $('modal').classList.add('wide');
+  if (LOCAL) drvRenderBox();
   const draw = () => { const box = $('pvBox'); box.innerHTML = settingsPreview(P, style, notes); applyPrefs(box, Object.assign({}, P, { zoom: Math.min(1, +P.zoom || 1) })); };
   draw();
   const m = $('modal');
@@ -1824,6 +1827,245 @@ function initLocalUi() {
   if (LOCAL) { const idle = window.requestIdleCallback || ((f) => setTimeout(f, 4000)); idle(cacheThesaurus); }
 }
 
+/* ---------------- Google Drive sync (installable version) ----------------
+   Each paper is one file in a private "Scrittoio" folder in the user's Google Drive, plus library.json for
+   references and settings. Scrittoio signs in with Google's own page (no password passes through Scrittoio)
+   and asks only for drive.file, so it can see the files it made and nothing else in the Drive.
+   The newer copy of a paper wins. If a paper changed on both devices since the last sync, this device's
+   version is kept as a separate copy so no work is lost. */
+const DRV = { key: 'scrittoio-drive', tokKey: 'scrittoio-drive-token', scope: 'https://www.googleapis.com/auth/drive.file', busy: false, timer: null, state: '', err: '', again: false };
+const DAPI = 'https://www.googleapis.com/drive/v3/files', UAPI = 'https://www.googleapis.com/upload/drive/v3/files';
+function drvState() {
+  let x = {}; try { x = JSON.parse(localStorage.getItem(DRV.key) || '{}') || {}; } catch (e) { x = {}; }
+  const st = Object.assign({ clientId: '', connected: false, folderId: '', last: {}, deleted: {}, lastSync: 0 }, x);
+  st.deleted = Object.assign({ papers: {}, refs: {} }, st.deleted || {});
+  return st;
+}
+function drvSave(st) { try { localStorage.setItem(DRV.key, JSON.stringify(st)); } catch (e) { } }
+function drvToken() { try { const t = JSON.parse(localStorage.getItem(DRV.tokKey) || 'null'); return t && t.exp > Date.now() + 60000 ? t.token : ''; } catch (e) { return ''; } }
+function drvNoteDeleted(kind, id) { if (!LOCAL) return; const st = drvState(); if (!st.connected) return; st.deleted[kind][id] = Date.now(); drvSave(st); driveSoon(); }
+const drvRedirect = () => location.origin + location.pathname;
+function drvSignIn() {
+  const st = drvState(); if (!st.clientId) return;
+  flushSave();
+  const state = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  try { sessionStorage.setItem('scrittoio-oauth', JSON.stringify({ state, hash: /^#p-/.test(location.hash) ? location.hash : '' })); sessionStorage.setItem('scrittoio-oauth-try', String(Date.now())); } catch (e) { }
+  const q = new URLSearchParams({ client_id: st.clientId, redirect_uri: drvRedirect(), response_type: 'token', scope: DRV.scope, include_granted_scopes: 'true', state });
+  const go = () => { if (Q.size || qRunning) return setTimeout(go, 150); location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + q.toString()); };
+  go();
+}
+/* Coming back from Google's sign-in page: keep the access token, put the page's own address back. */
+function drvHandleReturn() {
+  const h = location.hash || '';
+  if (!/(^#|&)(access_token|error)=/.test(h)) return false;
+  const p = new URLSearchParams(h.slice(1)); let saved = {};
+  try { saved = JSON.parse(sessionStorage.getItem('scrittoio-oauth') || '{}') || {}; sessionStorage.removeItem('scrittoio-oauth'); } catch (e) { }
+  if (p.get('access_token') && p.get('state') && p.get('state') === saved.state) {
+    try { localStorage.setItem(DRV.tokKey, JSON.stringify({ token: p.get('access_token'), exp: Date.now() + (+p.get('expires_in') || 3600) * 1000 })); } catch (e) { }
+    const st = drvState(); st.connected = true; drvSave(st); DRV.err = '';
+  } else DRV.err = p.get('error') ? 'Google didn’t allow the sign-in (' + p.get('error') + ').' : 'The sign-in didn’t finish. Try again.';
+  history.replaceState(null, '', location.pathname + location.search + (saved.hash || ''));
+  return true;
+}
+async function gapi(method, url, body, headers) {
+  const t = drvToken(); if (!t) throw { code: 'auth' };
+  const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 30000);
+  let r;
+  try { r = await fetch(url, { method, headers: Object.assign({ Authorization: 'Bearer ' + t }, headers || {}), body, signal: ctl.signal }); }
+  finally { clearTimeout(tm); }
+  if (r.status === 401) { try { localStorage.removeItem(DRV.tokKey); } catch (e) { } throw { code: 'auth' }; }
+  if (!r.ok) { let m = ''; try { m = (await r.json()).error.message; } catch (e) { } throw new Error('Google Drive answered ' + r.status + (m ? ': ' + m : '')); }
+  return r.status === 204 ? null : r.json();
+}
+async function drvFolder(st) {
+  if (st.folderId) {
+    try { const f = await gapi('GET', DAPI + '/' + encodeURIComponent(st.folderId) + '?fields=id,trashed'); if (f && !f.trashed) return st.folderId; }
+    catch (e) { if (e && e.code === 'auth') throw e; }
+  }
+  const l = await gapi('GET', DAPI + '?' + new URLSearchParams({ q: "mimeType='application/vnd.google-apps.folder' and name='Scrittoio' and trashed=false", fields: 'files(id,appProperties)', spaces: 'drive' }));
+  const mine = (l.files || []).find(f => f.appProperties && f.appProperties.scrittoio === '1') || (l.files || [])[0];
+  if (mine) st.folderId = mine.id;
+  else st.folderId = (await gapi('POST', DAPI + '?fields=id', JSON.stringify({ name: 'Scrittoio', mimeType: 'application/vnd.google-apps.folder', appProperties: { scrittoio: '1' } }), { 'Content-Type': 'application/json' })).id;
+  drvSave(st); return st.folderId;
+}
+async function drvList(folder) {
+  const out = []; let pageToken = '';
+  do {
+    const prm = { q: "'" + folder + "' in parents and trashed=false", fields: 'nextPageToken,files(id,name,appProperties)', pageSize: '1000', spaces: 'drive' };
+    if (pageToken) prm.pageToken = pageToken;
+    const r = await gapi('GET', DAPI + '?' + new URLSearchParams(prm));
+    out.push(...(r.files || [])); pageToken = r.nextPageToken || '';
+  } while (pageToken);
+  return out;
+}
+async function drvUpload(id, name, folder, obj, updated) {
+  const meta = { name, mimeType: 'application/json', appProperties: { updated: String(updated) } };
+  if (!id) meta.parents = [folder];
+  const b = 'scrittoio' + Math.random().toString(36).slice(2);
+  const body = '--' + b + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + JSON.stringify(meta) + '\r\n--' + b + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + JSON.stringify(obj) + '\r\n--' + b + '--';
+  const r = await gapi(id ? 'PATCH' : 'POST', UAPI + (id ? '/' + encodeURIComponent(id) : '') + '?uploadType=multipart&fields=id', body, { 'Content-Type': 'multipart/related; boundary=' + b });
+  return r && r.id;
+}
+const drvDownload = (id) => gapi('GET', DAPI + '/' + encodeURIComponent(id) + '?alt=media');
+async function drvBodies(id) { return (await Store.query('pid', id)).rows.filter(r => r.kind === 'body').sort((a, b) => a.i - b.i); }
+async function drvKeepCopy(lp) {
+  const nid = PE.uid();
+  for (const b of await drvBodies(lp.id)) await Store.write('body-' + nid + '-' + b.i, Object.assign({}, b, { pid: nid }));
+  const d = new Date(), when = d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) + ' ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  await Store.write('paper-' + nid, Object.assign({}, lp, { id: nid, title: (lp.title || 'Untitled paper') + ' (this device’s version, ' + when + ')', updated: Date.now() }));
+  DRV.copies = (DRV.copies || 0) + 1;
+}
+async function drvApplyPaper(id, data, lp) {
+  const old = lp ? (lp.chunks || 0) + 2 : 0;
+  if (data && data.deleted) {
+    for (let i = 0; i < old; i++) await Store.write('body-' + id + '-' + i, null);
+    if (lp) await Store.write('paper-' + id, null);
+    if (S.paper && S.paper.id === id) { S.paper = null; location.hash = ''; }
+    return 'deleted';
+  }
+  if (!data || !data.paper || data.paper.id !== id) return '';
+  const bodies = (data.bodies || []).filter(b => b && b.kind === 'body' && b.pid === id);
+  for (const b of bodies) await Store.write('body-' + id + '-' + b.i, b);
+  for (let i = bodies.length; i < Math.max(old, (data.paper.chunks || 0) + 2); i++) await Store.write('body-' + id + '-' + i, null);
+  await Store.write('paper-' + id, Object.assign({}, data.paper, { kind: 'paper' }));
+  return 'updated';
+}
+const stableRefs = (o) => JSON.stringify(Object.keys(o).sort().map(k => [k, o[k]]));
+async function drvSyncLibrary(st, folder, rf) {
+  let remote = null;
+  if (rf) { try { remote = await drvDownload(rf.id); } catch (e) { if (e && e.code === 'auth') throw e; remote = null; } }
+  const R = Object.assign({ refs: {}, deletedRefs: {}, prefs: null }, remote || {});
+  const deleted = Object.assign({}, R.deletedRefs);
+  for (const [id, ts] of Object.entries(st.deleted.refs)) deleted[id] = Math.max(deleted[id] || 0, ts);
+  const local = new Map((await Store.query('kind', 'ref')).rows.map(r => [r.id, r]));
+  let changed = false;
+  for (const [id, r] of Object.entries(R.refs || {})) {
+    if ((deleted[id] || 0) >= (r.updated || 0)) continue;
+    const l = local.get(id);
+    if (!l || (r.updated || 0) > (l.updated || 0)) { const x = Object.assign({}, r, { kind: 'ref' }); await Store.write('ref-' + id, x); local.set(id, x); changed = true; }
+  }
+  for (const [id, ts] of Object.entries(deleted)) { const l = local.get(id); if (l && (l.updated || 0) <= ts) { await Store.write('ref-' + id, null); local.delete(id); changed = true; } }
+  const lpRow = (await Store.query('kind', 'prefs')).rows.find(x => x.id === 'prefs') || null;
+  let prefs = lpRow;
+  if (R.prefs && (R.prefs.updated || 0) > ((lpRow && lpRow.updated) || 0)) {
+    const keep = lpRow ? { side: lpRow.side, nav: lpRow.nav, zoom: lpRow.zoom } : {};
+    prefs = Object.assign({}, R.prefs, keep, { kind: 'prefs', id: 'prefs' });
+    Object.keys(keep).forEach(k => { if (keep[k] === undefined) delete prefs[k]; });
+    await Store.write('prefs', prefs); changed = true;
+  }
+  const refsOut = {}; for (const [id, r] of local) { const x = Object.assign({}, r); delete x.kind; refsOut[id] = x; }
+  const out = { app: 'Scrittoio', format: 1, refs: refsOut, deletedRefs: deleted, prefs: prefs ? Object.assign({}, prefs) : null };
+  const same = remote && stableRefs(R.refs || {}) === stableRefs(refsOut) && stableRefs(R.deletedRefs || {}) === stableRefs(deleted) && JSON.stringify(R.prefs || null) === JSON.stringify(out.prefs);
+  if (!same) await drvUpload(rf && rf.id, 'library.json', folder, out, Date.now());
+  st.deleted.refs = {};
+  return changed;
+}
+async function driveSync() {
+  if (!LOCAL) return;
+  const st = drvState(); if (!st.connected || !st.clientId) { drvShow(); return; }
+  if (DRV.busy) { DRV.again = true; return; }
+  if (navigator.onLine === false) { drvShow('offline'); return; }
+  if (!drvToken()) { drvShow('signin'); return; }
+  if (Q.size || qRunning || pendingSave) { driveSoon(2500); return; }
+  DRV.busy = true; DRV.again = false; DRV.copies = 0; drvShow('syncing');
+  let changed = false, reopen = '';
+  try {
+    const folder = await drvFolder(st);
+    const files = await drvList(folder);
+    const remote = new Map(files.map(f => [f.name, f]));
+    const local = (await Store.query('kind', 'paper')).rows; const lmap = new Map(local.map(p => [p.id, p]));
+    const ids = new Set([...local.map(p => p.id), ...files.filter(f => /^paper-.+\.json$/.test(f.name)).map(f => f.name.slice(6, -5)), ...Object.keys(st.deleted.papers)]);
+    for (const id of ids) {
+      const name = 'paper-' + id + '.json', rf = remote.get(name), lp = lmap.get(id);
+      const ru = rf ? +((rf.appProperties || {}).updated || 0) : 0;
+      const lu = lp ? (lp.updated || 0) : (st.deleted.papers[id] || 0);
+      const lastU = st.last[name] || 0;
+      if (rf && ru > lu && ru > lastU) {
+        const open = S.paper && S.paper.id === id;
+        if (open && (S.editing || pendingSave)) { DRV.again = true; continue; }
+        const data = await drvDownload(rf.id);
+        if (lp && lu > lastU) await drvKeepCopy(lp);
+        const how = await drvApplyPaper(id, data, lp);
+        st.last[name] = ru; if (how) changed = true;
+        if (open && how === 'updated') reopen = id;
+        delete st.deleted.papers[id];
+      } else if (lu > ru && lu > 0) {
+        const obj = lp ? { app: 'Scrittoio', format: 1, paper: lp, bodies: await drvBodies(id) } : { app: 'Scrittoio', format: 1, deleted: true, id, updated: lu };
+        await drvUpload(rf && rf.id, name, folder, obj, lu);
+        st.last[name] = lu; delete st.deleted.papers[id];
+      } else if (rf) st.last[name] = Math.max(lastU, ru);
+    }
+    if (await drvSyncLibrary(st, folder, remote.get('library.json'))) changed = true;
+    if (DRV.copies) DRV.again = true; // upload the kept copies on the next round
+    st.lastSync = Date.now(); drvSave(st); DRV.err = '';
+    if (changed || DRV.copies) {
+      await loadAll(); applyPrefs();
+      if (reopen && S.paper && S.paper.id === reopen && !S.editing) { S.paper = null; openPaper(reopen); }
+      else if (!S.paper) renderHome();
+      if (DRV.copies) toast(DRV.copies === 1 ? 'A paper changed on two devices, so this device’s version was kept as a copy.' : DRV.copies + ' papers changed on two devices, so this device’s versions were kept as copies.');
+    }
+    drvShow('ok');
+  } catch (e) {
+    if (e && e.code === 'auth') drvShow('signin');
+    else { DRV.err = e && e.name === 'AbortError' ? 'Google Drive didn’t answer in time.' : ((e && e.message) || 'unknown error'); drvShow('error'); }
+  } finally {
+    DRV.busy = false;
+    if (DRV.again) driveSoon(4000);
+  }
+}
+function driveSoon(ms) { if (!LOCAL) return; clearTimeout(DRV.timer); DRV.timer = setTimeout(driveSync, ms || 4000); }
+function drvShow(state) {
+  if (state !== undefined) DRV.state = state;
+  const el = $('drvPill'); if (!el) return;
+  const st = drvState();
+  if (!LOCAL || !st.connected) { el.classList.add('hide'); if ($('drvBox')) drvRenderBox(); return; }
+  const t = st.lastSync ? new Date(st.lastSync).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : '';
+  const txt = { syncing: 'Drive: syncing…', ok: 'Drive: synced' + (t ? ' ' + t : ''), offline: 'Drive: offline, will sync later', signin: 'Drive: tap to sign in', error: 'Drive: not synced, tap to retry' }[DRV.state] || 'Drive';
+  el.textContent = txt; el.classList.remove('hide');
+  el.classList.toggle('warn', DRV.state === 'signin' || DRV.state === 'error');
+  el.title = DRV.state === 'error' ? DRV.err : DRV.state === 'signin' ? 'Sign in to Google again to keep syncing. Your papers stay on this device meanwhile.' : 'Papers sync with the Scrittoio folder in your Google Drive.';
+  if ($('drvBox')) drvRenderBox();
+}
+function drvRenderBox() {
+  const box = $('drvBox'); if (!box) return;
+  const st = drvState();
+  const t = st.lastSync ? new Date(st.lastSync).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'not yet';
+  box.innerHTML = '<label for="drvCid">Google Cloud client ID</label><input id="drvCid" style="width:100%" value="' + esc(st.clientId) + '" placeholder="…apps.googleusercontent.com" autocomplete="off" autocapitalize="off" spellcheck="false">' +
+    '<div class="row" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">' +
+    (st.connected ? '<button id="drvNow">Sync now</button><button id="drvAgain">Sign in again</button><button class="ghost danger" id="drvOff">Stop syncing</button>' : '<button class="primary" id="drvOn">Connect Google Drive</button>') + '</div>' +
+    '<p class="small ' + (DRV.err ? 'warnt' : 'muted') + '">' + (DRV.err ? esc(DRV.err) : st.connected ? 'Syncing with the Scrittoio folder in your Google Drive. Last sync: ' + esc(t) + '.' : 'Keeps your papers, references and settings in a private Scrittoio folder in your Google Drive, so each device opens the newest version. Scrittoio can only see the files it creates there.') + '</p>';
+}
+function drvClick(e) {
+  const t = e.target.closest && e.target.closest('#drvOn,#drvOff,#drvNow,#drvAgain,#drvPill'); if (!t) return;
+  const cidEl = $('drvCid');
+  if (t.id === 'drvOn' || t.id === 'drvAgain') {
+    const cid = cidEl ? cidEl.value.trim() : drvState().clientId;
+    if (!/^[\w-]+\.apps\.googleusercontent\.com$/.test(cid)) { DRV.err = 'That doesn’t look like a client ID. It ends in .apps.googleusercontent.com.'; drvRenderBox(); return; }
+    const st = drvState(); if (st.clientId !== cid) { st.clientId = cid; st.folderId = ''; st.last = {}; } drvSave(st);
+    drvSignIn();
+  } else if (t.id === 'drvOff') {
+    const st = drvState(); st.connected = false; st.last = {}; st.folderId = ''; drvSave(st);
+    try { localStorage.removeItem(DRV.tokKey); } catch (x) { }
+    DRV.err = ''; drvShow(); drvRenderBox();
+  } else if (t.id === 'drvNow') driveSync();
+  else if (t.id === 'drvPill') { if (DRV.state === 'signin') drvSignIn(); else driveSync(); }
+}
+function driveStart() {
+  if (!LOCAL) return;
+  const save = $('save');
+  if (save && !$('drvPill')) save.insertAdjacentHTML('afterend', '<button class="lnk drvpill hide" id="drvPill" type="button"></button>');
+  document.addEventListener('click', drvClick);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') driveSoon(500); });
+  window.addEventListener('online', () => driveSoon(500));
+  setInterval(() => { if (document.visibilityState === 'visible') driveSync(); }, 120000);
+  const st = drvState(); drvShow(st.connected ? (drvToken() ? 'syncing' : 'signin') : undefined);
+  if (!st.connected) return;
+  if (drvToken()) { driveSync(); return; }
+  // Signed out of Google since last time: go back through Google's page once, so this device opens the newest papers.
+  let last = 0; try { last = +sessionStorage.getItem('scrittoio-oauth-try') || 0; } catch (e) { }
+  if (navigator.onLine !== false && Date.now() - last > 10 * 60000 && !DRV.err) drvSignIn();
+}
+
 /* ---------------- events ---------------- */
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
 $('bHome').onclick = () => { if (S.editing) finishEdit(true); flushSave(); location.hash = ''; S.paper = null; renderHome(); };
@@ -2190,6 +2432,7 @@ if (hot) {
 
 /* ---------------- boot ---------------- */
 async function boot(data) {
+  if (LOCAL) drvHandleReturn();
   hotData = data || null;
   S.prefs = normPrefs(null); applyPrefs();
   showSave();
@@ -2199,6 +2442,7 @@ async function boot(data) {
   applyPrefs();
   renderHome();
   initLocalUi();
+  driveStart();
   route();
   const idle = window.requestIdleCallback || ((f) => setTimeout(f, 1500));
   idle(() => { loadLib('mammoth').catch(() => { }); loadLib('docx').catch(() => { }); });
